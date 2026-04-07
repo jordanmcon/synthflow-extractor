@@ -1,76 +1,48 @@
-// ============================================================
-// FILE: api/webhook/synthflow.js
-//
-// Vercel Serverless Function — Synthflow → HubSpot Contact Sync
-// ============================================================
-//
-// FOLDER STRUCTURE FOR YOUR VERCEL PROJECT:
-//
-//   your-repo/
-//   ├── api/
-//   │   └── webhook/
-//   │       └── synthflow.js   ← this file
-//   ├── package.json           ← { "name": "synthflow-hubspot", "version": "1.0.0" }
-//   └── vercel.json            ← (optional, not required)
-//
-// SETUP:
-//   1. Put this file at api/webhook/synthflow.js in your repo
-//   2. Set HUBSPOT_ACCESS_TOKEN in Vercel Environment Variables
-//   3. Deploy / redeploy
-//   4. Your endpoint will be: https://synthflow-extractor.vercel.app/api/webhook/synthflow
-//   5. Paste that URL into Synthflow's Custom Action endpoint
-//
-// ============================================================
+var https = require("https");
 
-const https = require("https");
+var HUBSPOT_TOKEN = process.env.HUBSPOT_ACCESS_TOKEN;
 
-const HUBSPOT_TOKEN = process.env.HUBSPOT_ACCESS_TOKEN;
-
-// ---- Synthflow field → HubSpot property mapping ----
-
-const FIELD_MAP = {
-  first_name:           "firstname",
-  last_name:            "lastname",
-  email_address:        "email",
+var FIELD_MAP = {
+  first_name: "firstname",
+  last_name: "lastname",
+  email_address: "email",
   project_site_address: "location_of_interest",
-  business_type:        "business_type",
-  budget:               "cpq_test_budget",
-  reason_for_charging:  "cpq_test_why_install_ev_charging",
+  business_type: "business_type",
+  budget: "cpq_test_budget",
+  reason_for_charging: "cpq_test_why_install_ev_charging"
 };
 
-const ENUM_VALUES = {
+var ENUM_VALUES = {
   business_type: [
     "Business owner",
     "Charge point operator",
     "Distributor",
     "Vendor",
-    "Other",
+    "Other"
   ],
   cpq_test_budget: [
     "I have allocated capital for EV charging",
-    "I need a financed option or subscription",
+    "I need a financed option or subscription"
   ],
   cpq_test_why_install_ev_charging: [
     "Losing revenue from EV traffic charging elsewhere",
     "Brand modernization",
     "Competitive pressure",
     "Compliance (e.g., EV mandates)",
-    "Other",
-  ],
+    "Other"
+  ]
 };
 
-// ---- Helpers ----
-
 function httpsRequest(options, body) {
-  return new Promise((resolve, reject) => {
-    const req = https.request(options, (res) => {
-      let data = "";
-      res.on("data", (chunk) => (data += chunk));
-      res.on("end", () => {
+  return new Promise(function(resolve, reject) {
+    var req = https.request(options, function(res) {
+      var data = "";
+      res.on("data", function(chunk) { data += chunk; });
+      res.on("end", function() {
         try {
           resolve({ status: res.statusCode, data: JSON.parse(data) });
-        } catch {
-          resolve({ status: res.statusCode, data });
+        } catch (e) {
+          resolve({ status: res.statusCode, data: data });
         }
       });
     });
@@ -82,38 +54,37 @@ function httpsRequest(options, body) {
 
 function normalizePhone(phone) {
   if (!phone) return null;
-  return phone.replace(/[^\d+]/g, "").replace(/^1(\d{10})$/, "$1");
+  return phone.replace(/[^\d]/g, "").replace(/^1(\d{10})$/, "$1");
 }
 
 function matchEnum(value, validValues) {
   if (!value) return null;
-  const lower = value.toLowerCase().trim();
-  const exact = validValues.find((v) => v.toLowerCase() === lower);
-  if (exact) return exact;
-  const partial = validValues.find(
-    (v) => v.toLowerCase().includes(lower) || lower.includes(v.toLowerCase())
-  );
-  if (partial) return partial;
-  const other = validValues.find((v) => v.toLowerCase() === "other");
-  return other || null;
+  var lower = value.toLowerCase().trim();
+  var i;
+  for (i = 0; i < validValues.length; i++) {
+    if (validValues[i].toLowerCase() === lower) return validValues[i];
+  }
+  for (i = 0; i < validValues.length; i++) {
+    if (validValues[i].toLowerCase().indexOf(lower) !== -1 || lower.indexOf(validValues[i].toLowerCase()) !== -1) {
+      return validValues[i];
+    }
+  }
+  for (i = 0; i < validValues.length; i++) {
+    if (validValues[i].toLowerCase() === "other") return validValues[i];
+  }
+  return null;
 }
 
 function mapToHubSpotProperties(callData) {
-  const extracted =
-    callData.extracted_data ||
-    callData.call_data ||
-    callData.variables ||
-    callData.data ||
-    callData;
-
-  const properties = {};
-  for (const [synthKey, hsKey] of Object.entries(FIELD_MAP)) {
-    let value = extracted[synthKey];
-    if (!value && callData[synthKey]) value = callData[synthKey];
+  var properties = {};
+  var synthKeys = Object.keys(FIELD_MAP);
+  for (var i = 0; i < synthKeys.length; i++) {
+    var synthKey = synthKeys[i];
+    var hsKey = FIELD_MAP[synthKey];
+    var value = callData[synthKey];
     if (!value) continue;
-
     if (ENUM_VALUES[hsKey]) {
-      const matched = matchEnum(String(value), ENUM_VALUES[hsKey]);
+      var matched = matchEnum(String(value), ENUM_VALUES[hsKey]);
       if (matched) properties[hsKey] = matched;
     } else {
       properties[hsKey] = String(value).trim();
@@ -123,75 +94,79 @@ function mapToHubSpotProperties(callData) {
 }
 
 function extractPhone(callData) {
-  const sources = [
+  var sources = [
+    callData.phone_number,
+    callData.caller_phone_number,
     callData.caller,
     callData.from,
-    callData.phone_number,
-    callData.customer_number,
     callData.phone,
-    callData?.extracted_data?.phone,
-    callData?.call_data?.phone,
-    callData?.data?.phone,
+    callData.customer_number
   ];
-  for (const p of sources) {
-    if (p) return normalizePhone(String(p));
+  for (var i = 0; i < sources.length; i++) {
+    if (sources[i]) return normalizePhone(String(sources[i]));
   }
   return null;
 }
 
-// ---- HubSpot API calls ----
+function extractEmail(callData) {
+  return callData.email_address || callData.email || null;
+}
 
-async function searchContactByPhone(phone) {
-  const body = JSON.stringify({
-    filterGroups: [
-      { filters: [{ propertyName: "phone", operator: "EQ", value: phone }] },
-      { filters: [{ propertyName: "phone", operator: "EQ", value: `+1${phone}` }] },
-      { filters: [{ propertyName: "phone", operator: "EQ", value: `1${phone}` }] },
-    ],
-    properties: [
-      "firstname", "lastname", "email", "phone",
-      "business_type", "cpq_test_budget",
-      "cpq_test_why_install_ev_charging", "location_of_interest",
-    ],
-    limit: 1,
-  });
-
-  const res = await httpsRequest(
+function searchContacts(filterGroups) {
+  return httpsRequest(
     {
       hostname: "api.hubapi.com",
       path: "/crm/v3/objects/contacts/search",
       method: "POST",
       headers: {
         "Content-Type": "application/json",
-        Authorization: `Bearer ${HUBSPOT_TOKEN}`,
-      },
+        "Authorization": "Bearer " + HUBSPOT_TOKEN
+      }
     },
-    body
-  );
-
-  if (res.status === 200 && res.data.total > 0) {
-    return res.data.results[0];
-  }
-  return null;
+    JSON.stringify({
+      filterGroups: filterGroups,
+      properties: ["firstname", "lastname", "email", "phone"],
+      limit: 1
+    })
+  ).then(function(res) {
+    if (res.status === 200 && res.data.total > 0) {
+      return res.data.results[0];
+    }
+    return null;
+  });
 }
 
-async function updateContact(contactId, properties) {
+function searchByPhone(phone) {
+  return searchContacts([
+    { filters: [{ propertyName: "phone", operator: "EQ", value: phone }] },
+    { filters: [{ propertyName: "phone", operator: "EQ", value: "+1" + phone }] },
+    { filters: [{ propertyName: "phone", operator: "EQ", value: "1" + phone }] },
+    { filters: [{ propertyName: "phone", operator: "EQ", value: "+" + phone }] }
+  ]);
+}
+
+function searchByEmail(email) {
+  return searchContacts([
+    { filters: [{ propertyName: "email", operator: "EQ", value: email }] }
+  ]);
+}
+
+function updateContact(contactId, properties) {
   return httpsRequest(
     {
       hostname: "api.hubapi.com",
-      path: `/crm/v3/objects/contacts/${contactId}`,
+      path: "/crm/v3/objects/contacts/" + contactId,
       method: "PATCH",
       headers: {
         "Content-Type": "application/json",
-        Authorization: `Bearer ${HUBSPOT_TOKEN}`,
-      },
+        "Authorization": "Bearer " + HUBSPOT_TOKEN
+      }
     },
-    JSON.stringify({ properties })
+    JSON.stringify({ properties: properties })
   );
 }
 
-async function createContact(phone, properties) {
-  properties.phone = phone;
+function createContact(properties) {
   return httpsRequest(
     {
       hostname: "api.hubapi.com",
@@ -199,75 +174,93 @@ async function createContact(phone, properties) {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
-        Authorization: `Bearer ${HUBSPOT_TOKEN}`,
-      },
+        "Authorization": "Bearer " + HUBSPOT_TOKEN
+      }
     },
-    JSON.stringify({ properties })
+    JSON.stringify({ properties: properties })
   );
 }
 
-// ---- Vercel Serverless Handler ----
-
-module.exports = async function handler(req, res) {
-  // Health check
+module.exports = function handler(req, res) {
   if (req.method === "GET") {
     return res.status(200).json({ status: "ok", service: "synthflow-hubspot-sync" });
   }
 
-  // Only accept POST
   if (req.method !== "POST") {
     return res.status(405).json({ error: "Method not allowed" });
   }
 
-  // Check for HubSpot token
   if (!HUBSPOT_TOKEN) {
-    console.error("HUBSPOT_ACCESS_TOKEN not set");
-    return res.status(500).json({ ok: false, error: "Server misconfigured — missing HUBSPOT_ACCESS_TOKEN" });
+    return res.status(500).json({ ok: false, error: "HUBSPOT_ACCESS_TOKEN not set" });
   }
 
-  try {
-    const callData = req.body;
-    console.log("Incoming webhook:", JSON.stringify(callData).slice(0, 300));
+  var body = req.body;
+  console.log("Incoming:", JSON.stringify(body).slice(0, 500));
 
-    const phone = extractPhone(callData);
-    if (!phone) {
-      return res.status(422).json({ ok: false, error: "No phone number found in payload" });
-    }
+  var phone = extractPhone(body);
+  var email = extractEmail(body);
+  var properties = mapToHubSpotProperties(body);
 
-    const properties = mapToHubSpotProperties(callData);
-    if (Object.keys(properties).length === 0) {
-      return res.status(422).json({ ok: false, error: "No mappable properties found in payload" });
-    }
+  console.log("Phone:", phone, "Email:", email);
+  console.log("Mapped properties:", JSON.stringify(properties));
 
-    console.log(`Phone: ${phone}`);
-    console.log("Properties:", JSON.stringify(properties));
+  if (Object.keys(properties).length === 0 && !phone) {
+    return res.status(422).json({ ok: false, error: "No usable data in payload" });
+  }
 
-    // Search for existing contact
-    const contact = await searchContactByPhone(phone);
+  var phonePromise;
+  if (phone) {
+    phonePromise = searchByPhone(phone);
+  } else {
+    phonePromise = Promise.resolve(null);
+  }
 
+  phonePromise.then(function(contact) {
     if (contact) {
-      console.log(`Found contact ${contact.id} — updating`);
-      const result = await updateContact(contact.id, properties);
-      if (result.status === 200) {
-        console.log(`✅ Contact ${contact.id} updated`);
-        return res.status(200).json({ ok: true, action: "updated", contactId: contact.id });
-      } else {
-        console.error("Update failed:", result.data);
-        return res.status(500).json({ ok: false, error: "HubSpot update failed", details: result.data });
-      }
-    } else {
-      console.log("No contact found — creating new");
-      const result = await createContact(phone, properties);
-      if (result.status === 201) {
-        console.log(`✅ Contact created: ${result.data.id}`);
-        return res.status(200).json({ ok: true, action: "created", contactId: result.data.id });
-      } else {
-        console.error("Create failed:", result.data);
-        return res.status(500).json({ ok: false, error: "HubSpot create failed", details: result.data });
-      }
+      console.log("Found contact " + contact.id + " by phone — updating");
+      return updateContact(contact.id, properties).then(function(result) {
+        if (result.status === 200) {
+          return res.status(200).json({ ok: true, action: "updated_by_phone", contactId: contact.id });
+        } else {
+          return res.status(500).json({ ok: false, error: "Update failed", details: result.data });
+        }
+      });
     }
-  } catch (err) {
+
+    if (email) {
+      return searchByEmail(email).then(function(contact) {
+        if (contact) {
+          console.log("Found contact " + contact.id + " by email — updating");
+          if (phone) properties.phone = phone;
+          return updateContact(contact.id, properties).then(function(result) {
+            if (result.status === 200) {
+              return res.status(200).json({ ok: true, action: "updated_by_email", contactId: contact.id });
+            } else {
+              return res.status(500).json({ ok: false, error: "Update failed", details: result.data });
+            }
+          });
+        }
+
+        return createNew();
+      });
+    }
+
+    return createNew();
+
+    function createNew() {
+      console.log("No contact found — creating new");
+      if (phone) properties.phone = phone;
+      return createContact(properties).then(function(result) {
+        if (result.status === 201) {
+          return res.status(200).json({ ok: true, action: "created", contactId: result.data.id });
+        } else {
+          console.error("Create failed:", JSON.stringify(result.data));
+          return res.status(500).json({ ok: false, error: "Create failed", details: result.data });
+        }
+      });
+    }
+  }).catch(function(err) {
     console.error("Error:", err.message);
     return res.status(500).json({ ok: false, error: err.message });
-  }
+  });
 };
