@@ -6,6 +6,7 @@ var FIELD_MAP = {
   first_name: "firstname",
   last_name: "lastname",
   email_address: "email",
+  email: "email",
   project_site_address: "location_of_interest",
   business_type: "business_type",
   budget: "cpq_test_budget",
@@ -54,7 +55,9 @@ function httpsRequest(options, body) {
 
 function normalizePhone(phone) {
   if (!phone) return null;
-  return phone.replace(/[^\d]/g, "").replace(/^1(\d{10})$/, "$1");
+  var cleaned = phone.replace(/[^\d+]/g, "");
+  cleaned = cleaned.replace(/^\+1/, "").replace(/^1(\d{10})$/, "$1");
+  return cleaned || null;
 }
 
 function matchEnum(value, validValues) {
@@ -75,14 +78,102 @@ function matchEnum(value, validValues) {
   return null;
 }
 
-function mapToHubSpotProperties(callData) {
+function extractAllData(payload) {
+  var flat = {};
+  var i, keys, entry, action, rvKeys, val;
+
+  var cv = payload.collected_variables;
+  if (cv && typeof cv === "object") {
+    keys = Object.keys(cv);
+    for (i = 0; i < keys.length; i++) {
+      entry = cv[keys[i]];
+      if (entry && entry.collected && entry.value !== null && entry.value !== "") {
+        flat[keys[i]] = String(entry.value);
+      }
+    }
+  }
+
+  var ea = payload.executed_actions;
+  if (ea && typeof ea === "object") {
+    keys = Object.keys(ea);
+    for (i = 0; i < keys.length; i++) {
+      action = ea[keys[i]];
+      if (action && action.return_value && typeof action.return_value === "object") {
+        rvKeys = Object.keys(action.return_value);
+        for (var k = 0; k < rvKeys.length; k++) {
+          val = action.return_value[rvKeys[k]];
+          if (val !== null && val !== "" && val !== undefined) {
+            flat[rvKeys[k]] = String(val);
+          }
+        }
+      }
+    }
+  }
+
+  var topKeys = Object.keys(FIELD_MAP);
+  for (i = 0; i < topKeys.length; i++) {
+    if (!flat[topKeys[i]] && payload[topKeys[i]]) {
+      flat[topKeys[i]] = String(payload[topKeys[i]]);
+    }
+  }
+
+  if (payload.lead) {
+    if (payload.lead.name && !flat.first_name) flat.first_name = payload.lead.name;
+    if (payload.lead.email && !flat.email_address) flat.email_address = payload.lead.email;
+  }
+
+  if (payload.metadata && typeof payload.metadata === "object") {
+    keys = Object.keys(payload.metadata);
+    for (i = 0; i < keys.length; i++) {
+      if (!flat[keys[i]] && payload.metadata[keys[i]]) {
+        flat[keys[i]] = String(payload.metadata[keys[i]]);
+      }
+    }
+  }
+
+  return flat;
+}
+
+function extractPhone(payload) {
+  if (payload.lead && payload.lead.phone_number) {
+    return normalizePhone(String(payload.lead.phone_number));
+  }
+  var phoneKeys = [
+    "phone_number", "caller_phone_number", "caller", "from",
+    "phone", "customer_number"
+  ];
+  var i;
+  for (i = 0; i < phoneKeys.length; i++) {
+    if (payload[phoneKeys[i]]) return normalizePhone(String(payload[phoneKeys[i]]));
+  }
+  var cv = payload.collected_variables;
+  if (cv) {
+    var cvKeys = Object.keys(cv);
+    for (i = 0; i < cvKeys.length; i++) {
+      var key = cvKeys[i].toLowerCase();
+      if (key.indexOf("phone") !== -1 || key.indexOf("number") !== -1) {
+        if (cv[cvKeys[i]].collected && cv[cvKeys[i]].value) {
+          return normalizePhone(String(cv[cvKeys[i]].value));
+        }
+      }
+    }
+  }
+  return null;
+}
+
+function extractEmail(data) {
+  return data.email_address || data.email || null;
+}
+
+function mapToHubSpotProperties(data) {
   var properties = {};
   var synthKeys = Object.keys(FIELD_MAP);
   for (var i = 0; i < synthKeys.length; i++) {
     var synthKey = synthKeys[i];
     var hsKey = FIELD_MAP[synthKey];
-    var value = callData[synthKey];
+    var value = data[synthKey];
     if (!value) continue;
+    if (properties[hsKey]) continue;
     if (ENUM_VALUES[hsKey]) {
       var matched = matchEnum(String(value), ENUM_VALUES[hsKey]);
       if (matched) properties[hsKey] = matched;
@@ -91,25 +182,6 @@ function mapToHubSpotProperties(callData) {
     }
   }
   return properties;
-}
-
-function extractPhone(callData) {
-  var sources = [
-    callData.phone_number,
-    callData.caller_phone_number,
-    callData.caller,
-    callData.from,
-    callData.phone,
-    callData.customer_number
-  ];
-  for (var i = 0; i < sources.length; i++) {
-    if (sources[i]) return normalizePhone(String(sources[i]));
-  }
-  return null;
-}
-
-function extractEmail(callData) {
-  return callData.email_address || callData.email || null;
 }
 
 function searchContacts(filterGroups) {
@@ -194,18 +266,26 @@ module.exports = function handler(req, res) {
     return res.status(500).json({ ok: false, error: "HUBSPOT_ACCESS_TOKEN not set" });
   }
 
-  var body = req.body;
-  console.log("Incoming:", JSON.stringify(body).slice(0, 500));
+  var payload = req.body;
+  console.log("FULL PAYLOAD:", JSON.stringify(payload, null, 2));
 
-  var phone = extractPhone(body);
-  var email = extractEmail(body);
-  var properties = mapToHubSpotProperties(body);
+  var allData = extractAllData(payload);
+  console.log("EXTRACTED DATA:", JSON.stringify(allData, null, 2));
 
-  console.log("Phone:", phone, "Email:", email);
-  console.log("Mapped properties:", JSON.stringify(properties));
+  var phone = extractPhone(payload);
+  var email = extractEmail(allData);
+  var properties = mapToHubSpotProperties(allData);
+
+  console.log("Phone:", phone);
+  console.log("Email:", email);
+  console.log("HubSpot properties:", JSON.stringify(properties));
 
   if (Object.keys(properties).length === 0 && !phone) {
-    return res.status(422).json({ ok: false, error: "No usable data in payload" });
+    return res.status(200).json({
+      ok: false,
+      warning: "No usable data found in payload",
+      extracted: allData
+    });
   }
 
   var phonePromise;
@@ -220,9 +300,9 @@ module.exports = function handler(req, res) {
       console.log("Found contact " + contact.id + " by phone — updating");
       return updateContact(contact.id, properties).then(function(result) {
         if (result.status === 200) {
-          return res.status(200).json({ ok: true, action: "updated_by_phone", contactId: contact.id });
+          return res.status(200).json({ ok: true, action: "updated_by_phone", contactId: contact.id, properties: properties });
         } else {
-          return res.status(500).json({ ok: false, error: "Update failed", details: result.data });
+          return res.status(200).json({ ok: false, error: "Update failed", details: result.data });
         }
       });
     }
@@ -234,13 +314,12 @@ module.exports = function handler(req, res) {
           if (phone) properties.phone = phone;
           return updateContact(contact.id, properties).then(function(result) {
             if (result.status === 200) {
-              return res.status(200).json({ ok: true, action: "updated_by_email", contactId: contact.id });
+              return res.status(200).json({ ok: true, action: "updated_by_email", contactId: contact.id, properties: properties });
             } else {
-              return res.status(500).json({ ok: false, error: "Update failed", details: result.data });
+              return res.status(200).json({ ok: false, error: "Update failed", details: result.data });
             }
           });
         }
-
         return createNew();
       });
     }
@@ -252,15 +331,15 @@ module.exports = function handler(req, res) {
       if (phone) properties.phone = phone;
       return createContact(properties).then(function(result) {
         if (result.status === 201) {
-          return res.status(200).json({ ok: true, action: "created", contactId: result.data.id });
+          return res.status(200).json({ ok: true, action: "created", contactId: result.data.id, properties: properties });
         } else {
           console.error("Create failed:", JSON.stringify(result.data));
-          return res.status(500).json({ ok: false, error: "Create failed", details: result.data });
+          return res.status(200).json({ ok: false, error: "Create failed", details: result.data });
         }
       });
     }
   }).catch(function(err) {
     console.error("Error:", err.message);
-    return res.status(500).json({ ok: false, error: err.message });
+    return res.status(200).json({ ok: false, error: err.message });
   });
 };
