@@ -165,6 +165,38 @@ function extractEmail(data) {
   return data.email_address || data.email || null;
 }
 
+function extractCallDetails(payload) {
+  var details = {};
+
+  // Call summary from analysis
+  if (payload.analysis && payload.analysis.call_summary_feedback) {
+    details.synthflow_call_summary = payload.analysis.call_summary_feedback;
+  }
+
+  // Call duration in seconds
+  if (payload.call && payload.call.duration) {
+    details.synthflow_call_duration = String(payload.call.duration);
+  }
+
+  // Recording URL
+  if (payload.call && payload.call.recording_url) {
+    details.synthflow_recording_url = payload.call.recording_url;
+  }
+
+  // Call date — HubSpot date type needs midnight UTC timestamp in ms
+  if (payload.call && payload.call.start_time) {
+    try {
+      var d = new Date(payload.call.start_time);
+      var midnightUTC = new Date(Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()));
+      details.synthflow_call_date = String(midnightUTC.getTime());
+    } catch (e) {
+      details.synthflow_call_date = payload.call.start_time;
+    }
+  }
+
+  return details;
+}
+
 function mapToHubSpotProperties(data) {
   var properties = {};
   var synthKeys = Object.keys(FIELD_MAP);
@@ -275,6 +307,13 @@ module.exports = function handler(req, res) {
   var phone = extractPhone(payload);
   var email = extractEmail(allData);
   var properties = mapToHubSpotProperties(allData);
+
+  // Merge in call details (summary, duration, recording, date)
+  var callDetails = extractCallDetails(payload);
+  var cdKeys = Object.keys(callDetails);
+  for (var c = 0; c < cdKeys.length; c++) {
+    properties[cdKeys[c]] = callDetails[cdKeys[c]];
+  }
 
   console.log("Phone:", phone);
   console.log("Email:", email);
